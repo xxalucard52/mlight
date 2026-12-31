@@ -1,0 +1,15 @@
+# Never commit credentials or runtime data
+**/[Aa]uto[Ll]ogin.lua*
+*.ini
+!moonloader/mlight/defaults/DamageInformer.ini
+*.log
+*.tmp
+*.bak
+*.part
+*.zip
+moonloader/config/
+moonloader/mlight/.updates/
+moonloader/mlight/.backup/
+*.key
+.env*
+

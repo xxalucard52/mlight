@@ -1,0 +1,4 @@
+moonloader/** -text
+*.png binary
+*.dll binary
+*.ttf binary
