@@ -1,8 +1,10 @@
--- Unified 2k24tablo + 2k26tablo: modern dark war scoreboard with legacy board parsing.
--- Keeps 2k24 TIME:/Gang Wars labels and Team: score rows; adds 2k26 timer, colors, debug and layout.
+-- Unified 2k24tablo + 2k26tablo with in-game layout and test selectors.
 -- Commands:
 --   /table      - toggle the script on/off
---   /tabletest  - toggle test board (timer counts down from 15:00, deaths grow)
+--   /tablemode 24|26 - select classic 2k24 or modern 2k26 layout
+--   /tabletest1 - test the classic 2k24 layout
+--   /tabletest2 - test the modern 2k26 layout
+--   /tabletest  - toggle test board using the selected layout
 --   /tabletitle - change only the title font (0-3)
 --   /tabledump  - print the last server textdraws (id/text/x/y/style) to chat + moonloader.log
 --                 -> use it to tune CFG.triggers and CFG.region for your server
@@ -20,6 +22,7 @@ local CFG = {
     rowTol = 14,          -- max Y distance between a team name and its number
     useServerTitle = false,-- take the title text from the server (e.g. GHETTO); false -> CFG.title
     title = 'GHETTO',
+    classicTitle = 'Gang Wars', -- 2k24 layout title
     titleFont = nil,      -- font of the title only (nil = same as CFG.font). Live switch: /tabletitle <0-3>
     maxRows = 2,          -- a capture is always between two gangs
     pos = {x=22.0, y=230.0}, -- top-left corner of the new board
@@ -78,7 +81,7 @@ local draws, order, ids, alt = {}, {}, {}, {}
 local refs = {}
 local war = {active=false, ids={}, rec={}, t0=0, label=nil}
 local recent = {}
-local state = {lastTime=nil, enabled=true, active=false, testing=false, rebuild=false, rows=0, testT0=0}
+local state = {lastTime=nil, enabled=true, active=false, testing=false, rebuild=false, rows=0, testT0=0, mode=26, testMode=26}
 
 local function now() return os.clock() end
 
@@ -309,7 +312,7 @@ local function roundRectPx(g, l, t, w, h, R, color)
     return bl, steps, R
 end
 
-local function ensureLayout(count)
+local function ensureModernLayout(count)
     if state.active and state.rows == count then return true end
     hideDraws()
     if sampGetGamestate() ~= 3 then return false end
@@ -418,6 +421,66 @@ local function ensureLayout(count)
     return true
 end
 
+local function argb(c)
+    c = bit.band(c, 0xFFFFFFFF)
+    return bit.tobit(bit.bor(bit.lshift(bit.band(c, 0xFF), 24), bit.rshift(c, 8)))
+end
+
+-- Compact layout from 2k24tablo. It uses the same collected war data and textdraw allocator as 2k26.
+local function ensureClassicLayout(count)
+    if state.active and state.rows == count and state.mode == 24 then return true end
+    hideDraws()
+    if sampGetGamestate() ~= 3 then return false end
+
+    local templates = {
+        [0] = D{text='_', x=21.0, y=230.0, letter={0.7, 6.6}, color=0xFFFFFFFF,
+                box=1, boxColor=argb(112), size=130.0, align=1, font=1, shadow=1, outline=0},
+        [1] = D{text=CFG.classicTitle, x=77.0, y=228.0, letter={0.35, 1.7}, color=argb(4282006271),
+                box=0, size=1280.0, align=2, font=2, shadow=2, outline=1},
+        [2] = D{text='Time: --:--', x=22.0, y=244.0, letter={0.35, 1.4}, color=argb(3503063551),
+                box=0, size=1280.0, align=0, font=2, shadow=2, outline=1},
+    }
+    local step = math.min(15, 158 / math.max(1, count - 1))
+    for i = 0, 2 do draws[i] = templates[i]; order[#order + 1] = i end
+    for i = 1, count do
+        local d = D{text='-', x=22.0, y=259 + (i - 1) * step, letter={0.35, math.min(1.4, step / 10.5)},
+                    color=argb(3503063551), box=0, size=1280.0, align=0, font=2, shadow=2, outline=1}
+        draws[i + 2] = d
+        order[#order + 1] = i + 2
+    end
+    draws[0].letter[2] = 6.6 + math.max(0, 259 + (count - 1) * step + 15 - 289) / 9
+    draws[1].text = CFG.classicTitle
+    draws[1].letter[1] = math.min(0.35, 11 / math.max(1, #CFG.classicTitle))
+
+    local need = 2 * #order - 1 -- box uses one id; each textdraw gets a spare id for flicker-free updates
+    local base
+    for candidate = 2047 - need, 0, -1 do
+        local free = true
+        for id = candidate, candidate + need - 1 do
+            if slotBusy(id) then free = false; break end
+        end
+        if free then base = candidate; break end
+    end
+    if not base then draws = {}; order = {}; return false end
+    for n, index in ipairs(order) do
+        if index == 0 then
+            ids[index] = base
+        else
+            ids[index] = base + 2 * n - 3
+            alt[index] = base + 2 * n - 2
+        end
+        createDraw(index, ids[index])
+    end
+    state.rows = count
+    state.active = true
+    return true
+end
+
+local function ensureLayout(count)
+    if state.mode == 24 then return ensureClassicLayout(count) end
+    return ensureModernLayout(count)
+end
+
 -- ===== board detection / parsing =====
 local function isTrigger(text)
     local up = tostring(text or ''):upper()
@@ -440,6 +503,12 @@ end
 local function collect()
     if state.testing then
         local el = now() - state.testT0
+        if state.testMode == 24 then
+            return {title=CFG.classicTitle, time='14:58', teams={
+                {name='Grove', kills='15', color=gangColor('Grove')},
+                {name='Ballas', kills='9', color=gangColor('Ballas')},
+            }}
+        end
         local left = CFG.testMinutes * 60 - math.floor(el) % (CFG.testMinutes * 60)
         -- test = one capture between two gangs; the pair changes every 5 s so every gang color can be checked
         local gangs = {'Grove', 'Ballas', 'Vagos', 'Aztec', 'Rifa'}
@@ -524,6 +593,17 @@ local function render()
         return
     end
     if not ensureLayout(#info.teams) then return end
+    if state.mode == 24 then
+        update(1, {text=CFG.classicTitle})
+        update(2, {text='Time: '..(info.time or state.lastTime or '--:--')})
+        for i, team in ipairs(info.teams) do
+            update(i + 2, {text=team.name..': '..tostring(team.kills or '0')})
+        end
+        for index, id in pairs(ids) do
+            if draws[index] and not sampTextdrawIsExists(id) then createDraw(index, id) end
+        end
+        return
+    end
     update(refs.title, {text=info.title})
     if info.time then state.lastTime = info.time end
     local tm = info.time or state.lastTime or '--:--'
@@ -723,6 +803,17 @@ function main()
         if not state.enabled then state.testing = false; endWar() end
         sampAddChatMessage('[ghettotablo] ' .. (state.enabled and 'ON' or 'OFF'), 0xFFFFFF)
     end)
+    sampRegisterChatCommand('tablemode', function(arg)
+        local mode = tonumber(tostring(arg or ''):match('%d+'))
+        if mode ~= 24 and mode ~= 26 then
+            sampAddChatMessage('[ghettotablo] Use /tablemode 24 or /tablemode 26', 0xFFFFFF)
+            return
+        end
+        state.mode = mode
+        if state.testing then state.testMode = mode; state.testT0 = now() end
+        hideDraws()
+        sampAddChatMessage('[ghettotablo] Layout set to 2k' .. mode, 0xFFFFFF)
+    end)
     sampRegisterChatCommand('tabledebug', function()
         dbgOn = not dbgOn
         dbgLast = {}; dbgSig = ''; dbgT = 0
@@ -739,11 +830,32 @@ function main()
             sampAddChatMessage('[ghettotablo] DEBUG OFF', 0xFFFFFF)
         end
     end)
-    sampRegisterChatCommand('tabletest', function()
-        if war.active then return end
-        state.testing = not state.testing
+    local function startTest(mode)
+        if war.active then
+            sampAddChatMessage('[ghettotablo] Test is unavailable during an active war board', 0xFFFFFF)
+            return
+        end
+        state.mode = mode
+        state.testMode = mode
+        state.testing = true
         state.testT0 = now()
-        if not state.testing then hideDraws() end
+        hideDraws()
+        sampAddChatMessage('[ghettotablo] Test board: 2k' .. mode, 0xFFFFFF)
+    end
+    sampRegisterChatCommand('tabletest1', function() startTest(24) end)
+    sampRegisterChatCommand('tabletest2', function() startTest(26) end)
+    sampRegisterChatCommand('tabletest', function()
+        if war.active then
+            sampAddChatMessage('[ghettotablo] Test is unavailable during an active war board', 0xFFFFFF)
+            return
+        end
+        if state.testing then
+            state.testing = false
+            hideDraws()
+            sampAddChatMessage('[ghettotablo] Test board OFF', 0xFFFFFF)
+        else
+            startTest(state.mode)
+        end
     end)
     sampRegisterChatCommand('tablefont', function(arg)
         local n = tonumber(arg)
