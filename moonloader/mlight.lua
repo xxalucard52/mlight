@@ -1,7 +1,8 @@
 -- mlight | MoonLoader 0.26+ | UTF-8
 script_name('mlight')
 script_author('mlight')
-script_version('1.1.1')
+local VERSION = '1.1.2'
+script_version(VERSION)
 require 'lib.moonloader'
 
 local root = getWorkingDirectory() .. '\\'
@@ -14,6 +15,7 @@ local enc = require 'encoding'
 enc.default = 'CP1251'
 local utf = enc.UTF8
 local fa = require 'faIcons'
+local loginEdit
 local V, C = ui.ImVec2, ui.ImVec4
 local open = ui.ImBool(false)
 local group, page = 1, 1
@@ -22,6 +24,12 @@ local dark, dirty, lastChange = true, false, 0
 local pending, refresh, popup = {}, false, nil
 local alert, expires = '', 0
 local login = 'autologin.lua'
+local passwordBuffer = ui.ImBuffer(1024)
+local passwordState, revealed = nil, false
+local function clearPassword()
+    passwordBuffer.v = ''
+    passwordState, revealed = nil, false
+end
 local once = '!.chathider.lua'
 
 -- Page, order, display name, help.
@@ -40,7 +48,7 @@ local catalog = {
     ['autoskate.lua'] = {3,1,'Скейт и сноуборд','/sk — скейт, /sb — сноуборд'},
     ['autobikemotorunswimonmaxspeed.lua'] = {3,2,'Бег, плавание и транспорт','1 — бег и плавание, левый Shift — велосипед и мото.'},
     ['infinite_run.lua'] = {3,3,'Бесконечный бег','При отключении возвращает прежнее значение.'},
-    [login] = {3,4,'Автовход','Только для своего сервера. Выключен по умолчанию.'},
+    [login] = {3,4,'Автовход','Пароль можно изменить кнопкой справа. Выключен по умолчанию.'},
     ['snow.lua'] = {4,1,'Снег','/snow — настройки, /snow on или /snow off'},
     ['winterdecor.lua'] = {4,2,'Скрыть зимний декор','/venok — венок. Для возврата объектов перезайди в зону.'},
     ['acsremove.lua'] = {4,3,'Скрыть аксессуары','/acsrem — чужие, /delacs — свои.'},
@@ -116,6 +124,9 @@ end
 
 local function ensureLoginTemplate()
     local file=dir..'AutoLogin.lua'
+    if not doesFileExist(file) and doesFileExist(file..'.bak') then
+        if not os.rename(file..'.bak',file) then return end
+    end
     if not doesFileExist(file) then
         local f=io.open(file,'wb')
         if f then
@@ -176,7 +187,7 @@ local function loadOne(r)
     local ok, child = pcall(script.load,r.path)
     if not ok or not child then
         r.error = 'Ошибка загрузки. Открой moonloader.log'
-        print('[mlight] '..r.file..': '..tostring(child))
+        print('[mlight] '..r.file..': '..(r.key==login and 'load failed' or tostring(child)))
     end
 end
 
@@ -222,16 +233,41 @@ local function scan(startup)
     sync()
 end
 
-local function queue(r,action)
+local function queue(r,action,data)
     if not r.busy then
         r.busy=true
-        pending[#pending+1]={row=r,action=action}
+        pending[#pending+1]={row=r,action=action,data=data}
     end
 end
 local function perform(job)
     local r,action=job.row,job.action
     if action=='import' then return importLogin(r) end
     sync()
+    if action=='password' then
+        if not loginEdit then return note('Редактор недоступен. /mlupdate') end
+        local data=job.data
+        job.data=nil
+        if r.duplicate or r.missing or read(r.path)~=data.source then
+            return note('Файл автологина изменился. Открой настройки заново.')
+        end
+        local body
+        if emptyLogin(r.path) then
+            local ok,host,port=pcall(sampGetCurrentServerAddress)
+            if ok then body=loginEdit.create(data.value,host,port,utf:decode('Авторизация')) end
+            if not body then return note('Не удалось определить текущий сервер. Подключись к нему.') end
+        else
+            body=loginEdit.replace(data.source,data.value)
+            if not body then return note('Не удалось изменить пароль: формат файла не подходит.') end
+        end
+        if not replace(r.path,body) then
+            os.remove(r.path..'.tmp')
+            return note('Не удалось сохранить AutoLogin.lua')
+        end
+        r.template=false
+        note('Пароль сохранён на этом ПК.')
+        if not r.live then return end
+        action='restart' -- Apply immediately, without enabling a previously disabled script.
+    end
     if r.duplicate or r.template then return end
     local s=active()[norm(r.path)]
     if s and action~='on' then
@@ -258,7 +294,7 @@ end
 local function status(r)
     if r.busy then return 'Применяю...',true end
     if r.duplicate then return 'Копия в корне moonloader. Убери её и обнови список.',true end
-    if r.template then return 'Нужен личный AutoLogin.lua. Нажми на строку.',true end
+    if r.template then return 'Задай пароль в настройках автовхода.',true end
     if r.missing then return 'Файл удалён. Можно остановить оставшийся скрипт.',true end
     if r.error then return r.error,true end
     if r.live then return 'Запущен',false end
@@ -280,7 +316,7 @@ function ui.BeforeDrawFrame()
         local path=dir..'resource\\fonts\\fontawesome-webfont.ttf'
         if not doesFileExist(path) then return end
         local builder = ui.ImFontAtlasGlyphRangesBuilder()
-        builder:AddText(fa('moon_o')..fa('sun_o')..fa('sliders')..fa('refresh'))
+        builder:AddText(fa('moon_o')..fa('sun_o')..fa('sliders')..fa('refresh')..fa('eye')..fa('eye_slash')..fa('pencil'))
         glyphs=builder:BuildRanges()
         local cfg=ui.ImFontConfig()
         cfg.MergeMode=true
@@ -358,24 +394,81 @@ local function help(r)
 end
 
 local function options(r)
+    clearPassword()
+    if loginEdit and r.key==login and not r.duplicate and not r.missing then
+        local src=read(r.path)
+        if src then
+            if emptyLogin(r.path) then
+                passwordState={source=src}
+            else
+                local field=loginEdit.locate(src)
+                if field and (#field.value==0 or loginEdit.valid(field.value)) then
+                    local ok,value=pcall(function() return utf(field.value) end)
+                    if ok and #value<1024 then
+                        passwordBuffer.v=value
+                        passwordState={source=src}
+                    end
+                end
+            end
+        end
+    end
     popup=r
     ui.OpenPopup('##script')
 end
 local function details()
-    if not popup or not ui.BeginPopup('##script') then return end
+    if not popup then return end
+    if not ui.BeginPopup('##script') then
+        clearPassword()
+        popup=nil
+        return
+    end
     local r=popup
     ui.TextUnformatted(utf(r.file))
     ui.TextDisabled(r.meta[4])
     ui.Separator()
     local msg,bad=status(r)
     ui.TextColored(bad and C(1,0.58,0.27,1) or muted,msg)
+    if r.key==login and not r.duplicate and not r.missing then
+        ui.Separator()
+        if passwordState then
+            ui.TextUnformatted('Пароль')
+            ui.PushItemWidth(220)
+            ui.InputText('##login_password',passwordBuffer,revealed and 0 or ui.InputTextFlags.Password)
+            ui.PopItemWidth()
+            ui.SameLine()
+            if ui.Button(icon(revealed and 'eye_slash' or 'eye',revealed and 'Скрыть' or 'Показать')..'##login_eye') then
+                revealed=not revealed
+            end
+            if ui.IsItemHovered() then tip(revealed and 'Скрыть пароль' or 'Показать пароль') end
+            if r.template then ui.TextDisabled('Новый автовход — для текущего сервера.') end
+            if not r.busy and ui.Button(' Сохранить пароль ') then
+                local ok,value=pcall(function()
+                    local raw=utf:decode(passwordBuffer.v)
+                    return utf(raw)==passwordBuffer.v and raw or nil
+                end)
+                if not ok or not loginEdit.valid(value) then
+                    passwordState.error='Пароль: 1–255 байт, без управляющих символов (CP1251).'
+                else
+                    queue(r,'password',{source=passwordState.source,value=value})
+                    clearPassword()
+                    ui.CloseCurrentPopup()
+                end
+            end
+            if passwordState and passwordState.error then
+                ui.TextColored(C(1,0.58,0.27,1),passwordState.error)
+            end
+        elseif not loginEdit then
+            ui.TextDisabled('Редактор недоступен. Проверь обновления: /mlupdate')
+        else
+            ui.TextDisabled('Не удалось найти пароль в личном AutoLogin.lua.')
+        end
+        ui.TextDisabled('Пароль хранится в локальном AutoLogin.lua.')
+    end
     if r.template then
-        ui.TextUnformatted('Файл с паролем останется на этом ПК.')
+        ui.Separator()
         if desktopLogin() then
             ui.TextUnformatted('Источник: Рабочий стол\\Новая папка\\AutoLogin.lua')
             if ui.Button(' Скопировать в mlight ') then queue(r,'import'); ui.CloseCurrentPopup() end
-        else
-            ui.TextUnformatted('Замени шаблон в moonloader\\mlight и обнови список.')
         end
     elseif not r.duplicate and not r.busy then
         if not r.missing and r.key~=once then
@@ -391,7 +484,7 @@ local function details()
             end
         end
     end
-    if ui.Button(' Закрыть ') then ui.CloseCurrentPopup() end
+    if ui.Button(' Закрыть ') then clearPassword(); ui.CloseCurrentPopup() end
     ui.EndPopup()
 end
 
@@ -418,6 +511,11 @@ local function row(r,index,y)
     if ui.IsItemHovered() then
         if ui.IsMouseClicked(0) then options(r) else help(r) end
     end
+    if r.key==login then
+        at(307,y)
+        if ui.Button(icon('pencil','...')..'##login_edit',V(25,18)) then options(r) end
+        if ui.IsItemHovered() then tip('Изменить пароль автовхода') end
+    end
 end
 
 function ui.OnDrawFrame()
@@ -440,7 +538,7 @@ function ui.OnDrawFrame()
     ui.SetNextWindowPos(V(sw/2,sh/2),ui.Cond.FirstUseEver,V(0.5,0.5))
     ui.SetNextWindowSize(V(340,h),ui.Cond.Always)
     local fl=ui.WindowFlags
-    if ui.Begin('mlight | Version 1.1.1',open,fl.NoResize+fl.NoCollapse+fl.NoScrollbar+fl.NoSavedSettings) then
+    if ui.Begin('mlight | Version '..VERSION,open,fl.NoResize+fl.NoCollapse+fl.NoScrollbar+fl.NoSavedSettings) then
         at(10,21)
         if ui.Button(icon(dark and 'moon_o' or 'sun_o',dark and 'D' or 'L')..'##theme',V(25,19)) then
             dark=not dark; changed()
@@ -480,7 +578,7 @@ end
 
 local function toggle()
     open.v = not open.v
-    if open.v then refresh=true else save() end
+    if open.v then refresh=true else clearPassword(); popup=nil; save() end
     ui.Process=open.v
 end
 function onWindowMessage(msg,key)
@@ -491,6 +589,7 @@ function onWindowMessage(msg,key)
 end
 function onExitScript(quit)
     ui.Process=false
+    clearPassword()
     save()
     if not quit then
         local list=active()
@@ -521,6 +620,8 @@ function main()
         local restored,reason=pcall(updater.prepare)
         if not restored then ok,updater=false,reason end
     end
+    local editorOk,editor=pcall(require,'login_editor')
+    if editorOk then loginEdit=editor else print('[mlight] login editor unavailable') end
     scan(true)
     while not isSampAvailable() do wait(50) end
     if ok then
@@ -557,10 +658,14 @@ function main()
             local job=table.remove(pending,1)
             local ok,err=pcall(perform,job)
             job.row.busy=false
-            if not ok then print('[mlight] '..tostring(err)); note('Ошибка. Открой moonloader.log') end
+            if not ok then
+                print('[mlight] '..(job.action=='password' and 'password save failed' or tostring(err)))
+                note('Ошибка. Открой moonloader.log')
+            end
         end
         if open.v and os.clock()>=nextSync then sync(); nextSync=os.clock()+0.35 end
         if dirty and os.clock()-lastChange>0.4 then save() end
+        if not open.v and popup then clearPassword(); popup=nil end
         ui.Process=open.v
     end
 end
