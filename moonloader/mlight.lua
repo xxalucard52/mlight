@@ -1,7 +1,7 @@
 -- mlight | MoonLoader 0.26+ | UTF-8
 script_name('mlight')
 script_author('mlight')
-script_version('1.1.0')
+script_version('1.1.1')
 require 'lib.moonloader'
 
 local root = getWorkingDirectory() .. '\\'
@@ -440,7 +440,7 @@ function ui.OnDrawFrame()
     ui.SetNextWindowPos(V(sw/2,sh/2),ui.Cond.FirstUseEver,V(0.5,0.5))
     ui.SetNextWindowSize(V(340,h),ui.Cond.Always)
     local fl=ui.WindowFlags
-    if ui.Begin('mlight | Version 1.1.0',open,fl.NoResize+fl.NoCollapse+fl.NoScrollbar+fl.NoSavedSettings) then
+    if ui.Begin('mlight | Version 1.1.1',open,fl.NoResize+fl.NoCollapse+fl.NoScrollbar+fl.NoSavedSettings) then
         at(10,21)
         if ui.Button(icon(dark and 'moon_o' or 'sun_o',dark and 'D' or 'L')..'##theme',V(25,19)) then
             dark=not dark; changed()
@@ -524,7 +524,12 @@ function main()
     scan(true)
     while not isSampAvailable() do wait(50) end
     if ok then
-        local started,reason=pcall(updater.start)
+        local sections={'Основное','Капты','Игрок','Объекты','Другие'}
+        local started,reason=pcall(updater.start,function(key)
+            for _,r in ipairs(rows) do
+                if r.key==key then return r.meta[3],sections[r.meta[1]] end
+            end
+        end)
         if not started then ok,updater=false,reason end
     end
     if not ok then

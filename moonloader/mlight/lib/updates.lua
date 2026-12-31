@@ -149,6 +149,8 @@ local function update(requested)
     local tree=decode(get(api..'/git/trees/'..rev..'?recursive=1',1024*1024))
     assert(tree.truncated==false and type(tree.tree)=='table','incomplete tree')
     local files,seen,changes={}, {},{}
+    local added,known={},{}
+    for p in pairs(prev.files or {}) do known[p:lower()]=true end
     local total=0
     for _,obj in ipairs(tree.tree) do
         local p=obj.path and obj.path:match('^moonloader/(.+)$')
@@ -158,6 +160,10 @@ local function update(requested)
             seen[p:lower()]=true
             files[p]=obj.sha
             local current=read(path(p))
+            local file=p:match('^mlight/([^/]+%.lua)$')
+            if file and file:lower()~='mlight.lua' and not current and not known[p:lower()] then
+                added[#added+1]=file
+            end
             if not current or blob(current)~=obj.sha then
                 total=total+obj.size
                 assert(total<=16777216 and #changes<128,'update too large')
@@ -195,7 +201,8 @@ local function update(requested)
         if requested then say('Все файлы актуальны. '..rev:sub(1,7)) end
         return
     end
-    write(receipt,('Обновлено файлов: %d. Версия %s.'):format(count,rev:sub(1,7)))
+    local summary=('Обновлено файлов: %d. Версия %s.'):format(count,rev:sub(1,7))
+    write(receipt,table.concat({summary,unpack(added)},'\n'))
     return true
 end
 
@@ -204,11 +211,19 @@ function M.prepare()
     recover()
 end
 
-function M.start()
+function M.start(describe)
     local message=read(receipt)
     if message then
         os.remove(receipt)
-        say(message)
+        -- The first line is also compatible with receipts from 1.1.0.
+        say(message:match('^[^\r\n]*'))
+        for file in message:gmatch('\n([^\r\n]+)') do
+            local name,section
+            if describe then name,section=describe(file:lower()) end
+            name=name or file:gsub('%.lua$','')
+            if #name>60 then name=name:sub(1,60):gsub('[\194-\244]$','')..'...' end
+            say(('Добавлен скрипт «%s». Раздел «%s» — /mlight'):format(name,section or 'Другие'))
+        end
     end
     nextCheck=os.time()+(message and interval or 5)
     sampRegisterChatCommand('mlupdate',function(arg)
