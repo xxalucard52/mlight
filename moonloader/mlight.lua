@@ -40,7 +40,7 @@ local catalog = {
     ['time_logo_hide_2.0.lua'] = {1,4,'Скрыть серверный HUD','Фильтр времени, даты и логотипа сервера.'},
     ['chathide.lua'] = {1,5,'Фильтр сообщений','Скрывает сообщения о смерти. /hidedebug'},
     [once] = {1,6,'Чистый чат при входе','Запуск при старте игры. Завершается после входа.'},
-    ['2k24tablo.lua'] = {2,1,'Табло капта','/table — табло, /tabletest — проверка'},
+    ['ghettotablo.lua'] = {2,1,'Табло капта 2k24/2k26','/tablemode 24/26 — вид; /tabletest1 и /tabletest2 — проверка'},
     ['dmginformerzv.lua'] = {2,2,'Информер урона','/dmgedit — настройки, /dmgdebug — отладка'},
     ['killcard.lua'] = {2,3,'Карточка убийства','/cardstyle 1 или 2, /killtest — проверка'},
     ['pingmark.lua'] = {2,4,'Метки на карте','/pingmenu, /pingip, /pingclear. Использует UDP.'},
@@ -77,6 +77,12 @@ local function readPrefs()
             elseif k and k:sub(-4) == '.lua' and (v=='0' or v=='1') then prefs[k] = v=='1' end
         end
         f:close()
+    end
+    -- Keep the previous scoreboard's enabled/disabled preference when its file is renamed.
+    if prefs['ghettotablo.lua'] == nil and prefs['2k24tablo.lua'] ~= nil then
+        prefs['ghettotablo.lua'] = prefs['2k24tablo.lua']
+        prefs['2k24tablo.lua'] = nil
+        dirty = true
     end
     color = ui.ImFloat3(rgb[1]/255,rgb[2]/255,rgb[3]/255)
 end
